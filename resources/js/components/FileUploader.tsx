@@ -193,10 +193,10 @@ const FileUploader: React.FC<FileUploaderProps> = ({
                     'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '',
                 },
                 body: JSON.stringify({
-                    action: 'initialize',
-                    original_name: file.name,
-                    total_size: file.size,
+                    filename: file.name,
+                    size: file.size,
                     chunk_size: chunkSize,
+                    expiration_days: expirationDays,
                 }),
                 signal: abortController.signal,
             });
@@ -305,7 +305,6 @@ const FileUploader: React.FC<FileUploaderProps> = ({
                 },
                 body: JSON.stringify({
                     session_id,
-                    expiration_days: expirationDays,
                 }),
                 signal: abortController.signal,
             });

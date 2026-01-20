@@ -171,38 +171,42 @@ class FileUploadController extends Controller
      *
      * Requirements: 1.7 - Chunked upload for files over 100MB
      */
-    public function chunkedUpload(Request $request): JsonResponse
+    /**
+     * Initialize chunked upload (public endpoint).
+     */
+    public function initChunkedUpload(Request $request): JsonResponse
     {
         try {
             // Apply privacy protection
             $this->privacyManager->sanitizeRequest($request);
-
-            $action = $request->input('action', 'upload_chunk');
-
-            switch ($action) {
-                case 'initialize':
-                    return $this->initializeChunkedUpload($request);
-                case 'upload_chunk':
-                    return $this->uploadChunk($request);
-                case 'resume':
-                    return $this->resumeChunkedUpload($request);
-                default:
-                    return response()->json([
-                        'success' => false,
-                        'error' => [
-                            'code' => 'INVALID_ACTION',
-                            'message' => 'Invalid chunked upload action',
-                            'details' => ['valid_actions' => ['initialize', 'upload_chunk', 'resume']]
-                        ]
-                    ], 400);
-            }
-
+            return $this->initializeChunkedUpload($request);
         } catch (\Exception $e) {
             return response()->json([
                 'success' => false,
                 'error' => [
-                    'code' => 'CHUNKED_UPLOAD_ERROR',
-                    'message' => 'Chunked upload failed',
+                    'code' => 'INIT_ERROR',
+                    'message' => 'Failed to initialize chunked upload',
+                    'details' => ['error' => $e->getMessage()]
+                ]
+            ], 500);
+        }
+    }
+
+    /**
+     * Upload a chunk (public endpoint).
+     */
+    public function uploadChunkEndpoint(Request $request): JsonResponse
+    {
+        try {
+            // Apply privacy protection
+            $this->privacyManager->sanitizeRequest($request);
+            return $this->uploadChunk($request);
+        } catch (\Exception $e) {
+            return response()->json([
+                'success' => false,
+                'error' => [
+                    'code' => 'CHUNK_UPLOAD_ERROR',
+                    'message' => 'Failed to upload chunk',
                     'details' => ['error' => $e->getMessage()]
                 ]
             ], 500);
@@ -241,7 +245,7 @@ class FileUploadController extends Controller
 
             // Set appropriate timeout for large file processing
             set_time_limit(1800); // 30 minutes for very large files
-            
+
             // Use conservative memory limit since we're streaming
             ini_set('memory_limit', '512M');
 
@@ -277,8 +281,8 @@ class FileUploadController extends Controller
             // Provide more specific error handling for timeout issues
             $errorCode = 'FINALIZATION_ERROR';
             $errorMessage = 'Failed to finalize upload';
-            
-            if (strpos($e->getMessage(), 'timeout') !== false || 
+
+            if (strpos($e->getMessage(), 'timeout') !== false ||
                 strpos($e->getMessage(), 'time limit') !== false) {
                 $errorCode = 'TIMEOUT_ERROR';
                 $errorMessage = 'Upload finalization timed out. Please try uploading smaller chunks or contact support for very large files.';
@@ -340,9 +344,10 @@ class FileUploadController extends Controller
     private function initializeChunkedUpload(Request $request): JsonResponse
     {
         $validator = Validator::make($request->all(), [
-            'original_name' => 'required|string|max:255',
-            'total_size' => 'required|integer|min:1|max:' . $this->getMaxFileSize(),
+            'filename' => 'required|string|max:255',
+            'size' => 'required|integer|min:1|max:' . $this->getMaxFileSize(),
             'chunk_size' => 'nullable|integer|min:1048576|max:10485760', // 1MB to 10MB
+            'expiration_days' => 'nullable|integer|min:1|max:365',
         ]);
 
         if ($validator->fails()) {
@@ -356,9 +361,10 @@ class FileUploadController extends Controller
             ], 422);
         }
 
-        $originalName = $request->input('original_name');
-        $totalSize = $request->input('total_size');
+        $originalName = $request->input('filename'); // Changed from 'original_name' to match API spec
+        $totalSize = $request->input('size'); // Changed from 'total_size' to match API spec
         $chunkSize = $request->input('chunk_size') ?? ChunkedUploadService::calculateOptimalChunkSize($totalSize);
+        $expirationDays = $request->input('expiration_days'); // Store expiration for later use
 
         // Validate file size using validation service
         if ($totalSize > $this->fileValidationService->getMaxFileSize()) {
@@ -375,7 +381,7 @@ class FileUploadController extends Controller
             ], 413);
         }
 
-        $session = $this->chunkedUploadService->initializeSession($originalName, $totalSize, $chunkSize);
+        $session = $this->chunkedUploadService->initializeSession($originalName, $totalSize, $chunkSize, $expirationDays);
 
         return response()->json([
             'success' => true,
@@ -397,6 +403,10 @@ class FileUploadController extends Controller
             'session_id' => 'required|string',
             'chunk_index' => 'required|integer|min:0',
             'chunk' => 'required|file',
+        ], [
+            'session_id.required' => 'The session id field is required.',
+            'chunk_index.required' => 'The chunk index field is required.',
+            'chunk.required' => 'The chunk field is required.',
         ]);
 
         if ($validator->fails()) {
@@ -429,9 +439,17 @@ class FileUploadController extends Controller
 
         $result = $this->chunkedUploadService->uploadChunk($sessionId, $chunkIndex, $chunkFile);
 
+        // Format response to match API specification
         return response()->json([
             'success' => true,
-            'data' => $result
+            'data' => [
+                'session_id' => $sessionId,
+                'chunk_index' => $chunkIndex,
+                'uploaded_chunks' => $result['uploaded_chunks'],
+                'total_chunks' => $result['total_chunks'],
+                'progress' => round($result['progress'], 1),
+                'next_chunk_index' => $result['next_chunk'],
+            ]
         ]);
     }
 
@@ -643,7 +661,7 @@ class FileUploadController extends Controller
     {
         try {
             $details = $this->chunkedUploadService->getSessionDetails($sessionId);
-            
+
             return response()->json([
                 'success' => true,
                 'data' => $details
@@ -666,7 +684,7 @@ class FileUploadController extends Controller
     {
         try {
             $metrics = $this->chunkedUploadService->getUploadMetrics();
-            
+
             return response()->json([
                 'success' => true,
                 'data' => $metrics

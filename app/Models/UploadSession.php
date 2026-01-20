@@ -16,6 +16,7 @@ class UploadSession extends Model
         'chunk_size',
         'uploaded_chunks',
         'expires_at',
+        'expiration_days', // File expiration days (different from session expiration)
     ];
 
     /**
@@ -35,7 +36,7 @@ class UploadSession extends Model
     {
         $totalChunks = ceil($this->total_size / $this->chunk_size);
         $uploadedChunks = count($this->uploaded_chunks ?? []);
-        
+
         return $uploadedChunks >= $totalChunks;
     }
 
@@ -46,13 +47,13 @@ class UploadSession extends Model
     {
         $uploadedChunks = $this->uploaded_chunks ?? [];
         $totalChunks = ceil($this->total_size / $this->chunk_size);
-        
+
         for ($i = 0; $i < $totalChunks; $i++) {
             if (!in_array($i, $uploadedChunks)) {
                 return $i;
             }
         }
-        
+
         return (int)$totalChunks; // All chunks uploaded
     }
 
@@ -62,7 +63,7 @@ class UploadSession extends Model
     public function addChunk(int $chunkIndex): void
     {
         $uploadedChunks = $this->uploaded_chunks ?? [];
-        
+
         if (!in_array($chunkIndex, $uploadedChunks)) {
             $uploadedChunks[] = $chunkIndex;
             sort($uploadedChunks);
@@ -78,11 +79,11 @@ class UploadSession extends Model
     {
         $totalChunks = ceil($this->total_size / $this->chunk_size);
         $uploadedChunks = count($this->uploaded_chunks ?? []);
-        
+
         if ($totalChunks === 0) {
             return 0;
         }
-        
+
         return ($uploadedChunks / $totalChunks) * 100;
     }
 
@@ -94,13 +95,13 @@ class UploadSession extends Model
         $uploadedChunks = $this->uploaded_chunks ?? [];
         $totalChunks = ceil($this->total_size / $this->chunk_size);
         $missingChunks = [];
-        
+
         for ($i = 0; $i < $totalChunks; $i++) {
             if (!in_array($i, $uploadedChunks)) {
                 $missingChunks[] = $i;
             }
         }
-        
+
         return $missingChunks;
     }
 

@@ -17,10 +17,8 @@ Route::middleware(['throttle:uploads', \App\Http\Middleware\BypassPostSizeValida
 
 // Chunked upload endpoints with higher rate limits
 Route::middleware(['throttle:chunked-uploads', \App\Http\Middleware\BypassPostSizeValidation::class])->group(function () {
-    Route::post('/upload/init', [FileUploadController::class, 'chunkedUpload'])
-        ->defaults('action', 'initialize')
-        ->name('api.upload.init');
-    Route::post('/upload/chunk', [FileUploadController::class, 'chunkedUpload'])->name('api.upload.chunk');
+    Route::post('/upload/init', [FileUploadController::class, 'initChunkedUpload'])->name('api.upload.init');
+    Route::post('/upload/chunk', [FileUploadController::class, 'uploadChunkEndpoint'])->name('api.upload.chunk');
     Route::post('/upload/finalize', [FileUploadController::class, 'finalizeUpload'])->name('api.upload.finalize');
     Route::get('/upload/session/{sessionId}', [FileUploadController::class, 'getSessionDetails'])->name('api.upload.session');
     Route::get('/upload/metrics', [FileUploadController::class, 'getUploadMetrics'])->name('api.upload.metrics');

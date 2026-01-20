@@ -44,6 +44,7 @@ class ChunkedUploadService
             'chunk_size' => $chunkSize,
             'uploaded_chunks' => [],
             'expires_at' => $sessionExpiration,
+            'expiration_days' => $expirationDays, // Store for use in finalization
         ]);
     }
 
@@ -92,7 +93,7 @@ class ChunkedUploadService
         $uploadedChunks = count($session->uploaded_chunks ?? []);
         $uploadedBytes = min($uploadedChunks * $session->chunk_size, $session->total_size);
         $remainingBytes = $session->total_size - $uploadedBytes;
-        
+
         // Estimate time remaining based on current chunk speed
         $estimatedTimeRemaining = $chunkSpeed > 0 ? $remainingBytes / $chunkSpeed : null;
 
@@ -128,11 +129,16 @@ class ChunkedUploadService
             throw new \Exception('Upload session is not complete. Missing chunks: ' . implode(', ', $session->getMissingChunks()));
         }
 
+        // Use expiration_days from session if not provided in finalize request
+        if ($expirationDays === null && $session->expiration_days !== null) {
+            $expirationDays = $session->expiration_days;
+        }
+
         try {
             // Set longer execution time for large files
             $originalTimeLimit = ini_get('max_execution_time');
             set_time_limit(1800); // 30 minutes for very large files
-            
+
             // Use minimal memory approach for very large files
             if ($session->total_size > 104857600) { // 100MB
                 return $this->finalizeUploadDirect($session, $expirationDays);
@@ -155,7 +161,7 @@ class ChunkedUploadService
             if (isset($originalTimeLimit)) {
                 set_time_limit($originalTimeLimit);
             }
-            
+
             // Clean up on failure
             $this->cleanupSession($sessionId);
             throw $e;
@@ -173,10 +179,10 @@ class ChunkedUploadService
         $extension = pathinfo($session->original_name, PATHINFO_EXTENSION);
         $fileName = $fileId . ($extension ? '.' . $extension : '');
         $filePath = 'files/' . substr($fileId, 0, 2) . '/' . substr($fileId, 2, 2) . '/' . $fileName;
-        
+
         // Get full destination path
         $destinationPath = Storage::disk('public')->path($filePath);
-        
+
         // Ensure directory exists
         $directory = dirname($destinationPath);
         if (!is_dir($directory)) {
@@ -246,7 +252,7 @@ class ChunkedUploadService
 
         try {
             $bufferSize = 65536; // 64KB buffer for better performance
-            
+
             for ($i = 0; $i < $totalChunks; $i++) {
                 $chunkPath = "{$chunkDir}/chunk_{$i}";
 
@@ -256,7 +262,7 @@ class ChunkedUploadService
 
                 $chunkFullPath = Storage::disk('local')->path($chunkPath);
                 $chunkHandle = fopen($chunkFullPath, 'rb');
-                
+
                 if (!$chunkHandle) {
                     throw new \Exception("Failed to open chunk: {$i}");
                 }
@@ -268,27 +274,27 @@ class ChunkedUploadService
                         fclose($chunkHandle);
                         throw new \Exception("Failed to read chunk: {$i}");
                     }
-                    
+
                     if (fwrite($handle, $buffer) === false) {
                         fclose($chunkHandle);
                         throw new \Exception("Failed to write data for chunk: {$i}");
                     }
                 }
-                
+
                 fclose($chunkHandle);
-                
+
                 // Force garbage collection and memory management every 10 chunks
                 if ($i % 10 === 0) {
                     if (function_exists('gc_collect_cycles')) {
                         gc_collect_cycles();
                     }
-                    
+
                     // Check memory usage and throw error if too high
                     $memoryUsage = memory_get_usage(true);
                     $memoryLimit = self::parseMemoryLimit(ini_get('memory_limit'));
-                    
+
                     if ($memoryUsage > ($memoryLimit * 0.8)) { // 80% of limit
-                        throw new \Exception("Memory usage too high during assembly: " . 
+                        throw new \Exception("Memory usage too high during assembly: " .
                             number_format($memoryUsage / 1024 / 1024, 2) . "MB");
                     }
                 }
@@ -327,10 +333,10 @@ class ChunkedUploadService
     {
         // For now, we'll still process synchronously but with optimizations
         // In a production environment, you'd dispatch this to a queue
-        
+
         // Mark session as processing
         $session->update(['status' => 'processing']);
-        
+
         try {
             return $this->finalizeUpload($session->session_id, $expirationDays);
         } catch (\Exception $e) {
@@ -397,12 +403,12 @@ class ChunkedUploadService
         }
 
         $actualSize = $chunkFile->getSize();
-        
+
         // Allow some tolerance for the last chunk (within 1% or 1KB, whichever is larger)
         $tolerance = $isLastChunk ? max(1024, $expectedSize * 0.01) : 0;
-        
+
         if (abs($actualSize - $expectedSize) > $tolerance) {
-            throw new \Exception("Invalid chunk size. Expected: {$expectedSize}, Got: {$actualSize}" . 
+            throw new \Exception("Invalid chunk size. Expected: {$expectedSize}, Got: {$actualSize}" .
                 ($isLastChunk ? " (last chunk with tolerance: {$tolerance})" : ""));
         }
 
@@ -442,7 +448,7 @@ class ChunkedUploadService
                 return $this->storeChunk($sessionId, $chunkIndex, $chunkFile);
             } catch (\Exception $e) {
                 $lastException = $e;
-                
+
                 if ($attempt < $maxRetries) {
                     // Wait before retry (exponential backoff)
                     $waitTime = pow(2, $attempt - 1); // 1s, 2s, 4s...
@@ -474,7 +480,7 @@ class ChunkedUploadService
         try {
             // Set larger buffer size for better performance
             $bufferSize = 1048576; // 1MB buffer
-            
+
             // Assemble chunks in order with streaming
             for ($i = 0; $i < $totalChunks; $i++) {
                 $chunkPath = "{$chunkDir}/chunk_{$i}";
@@ -486,7 +492,7 @@ class ChunkedUploadService
                 // Stream chunk content instead of loading into memory
                 $chunkFullPath = Storage::disk('local')->path($chunkPath);
                 $chunkHandle = fopen($chunkFullPath, 'rb');
-                
+
                 if (!$chunkHandle) {
                     throw new \Exception("Failed to open chunk: {$i}");
                 }
@@ -498,12 +504,12 @@ class ChunkedUploadService
                         fclose($chunkHandle);
                         throw new \Exception("Failed to read chunk: {$i}");
                     }
-                    
+
                     if (fwrite($handle, $buffer) === false) {
                         fclose($chunkHandle);
                         throw new \Exception("Failed to write assembled data for chunk: {$i}");
                     }
-                    
+
                     // Flush output buffer periodically to prevent timeouts
                     if ($i % 10 === 0) {
                         if (function_exists('fastcgi_finish_request')) {
@@ -511,9 +517,9 @@ class ChunkedUploadService
                         }
                     }
                 }
-                
+
                 fclose($chunkHandle);
-                
+
                 // Clear any potential memory buildup
                 if (function_exists('gc_collect_cycles')) {
                     gc_collect_cycles();
@@ -630,25 +636,25 @@ class ChunkedUploadService
         $averageSpeed = $sessionDuration > 0 ? $uploadedBytes / $sessionDuration : 0;
         $estimatedTimeRemaining = $averageSpeed > 0 ? $remainingBytes / $averageSpeed : null;
 
+        // Determine session status
+        $status = 'uploading';
+        if ($session->isComplete()) {
+            $status = 'completed';
+        } elseif ($session->expires_at && $session->expires_at->isPast()) {
+            $status = 'expired';
+        }
+
         return [
             'session_id' => $session->session_id,
-            'original_name' => $session->original_name,
+            'filename' => $session->original_name, // Match API spec
             'total_size' => $session->total_size,
             'chunk_size' => $session->chunk_size,
             'total_chunks' => $totalChunks,
             'uploaded_chunks' => $uploadedChunks,
-            'uploaded_bytes' => $uploadedBytes,
-            'remaining_bytes' => $remainingBytes,
-            'progress' => $progress,
-            'is_complete' => $session->isComplete(),
-            'next_chunk' => $session->isComplete() ? null : $session->getNextChunkIndex(),
             'missing_chunks' => $session->getMissingChunks(),
-            'session_duration' => $sessionDuration,
-            'average_speed' => $averageSpeed,
-            'estimated_time_remaining' => $estimatedTimeRemaining,
-            'expires_at' => $session->expires_at,
-            'created_at' => $session->created_at,
-            'updated_at' => $session->updated_at,
+            'progress' => round($progress, 1),
+            'status' => $status,
+            'expires_at' => $session->expires_at?->toISOString(),
         ];
     }
 
@@ -658,7 +664,7 @@ class ChunkedUploadService
     public function getUploadMetrics(): array
     {
         $activeSessions = UploadSession::where('expires_at', '>', now())->get();
-        
+
         $totalActiveSessions = $activeSessions->count();
         $totalActiveBytes = $activeSessions->sum('total_size');
         $totalUploadedBytes = 0;
@@ -670,7 +676,7 @@ class ChunkedUploadService
                 $uploadedBytes = min($uploadedChunks * $session->chunk_size, $session->total_size);
                 $totalUploadedBytes += $uploadedBytes;
             }
-            
+
             $averageProgress = $totalActiveBytes > 0 ? ($totalUploadedBytes / $totalActiveBytes) * 100 : 0;
         }
 
@@ -698,7 +704,7 @@ class ChunkedUploadService
         // Default threshold is 25MB (Cloudflare compatibility)
         return $fileSize > $threshold;
     }
-    
+
     /**
      * Get current server load metrics for upload optimization.
      */
@@ -708,13 +714,13 @@ class ChunkedUploadService
         $memoryUsage = memory_get_usage(true);
         $memoryLimit = self::parseMemoryLimit(ini_get('memory_limit'));
         $memoryPercent = $memoryLimit > 0 ? ($memoryUsage / $memoryLimit) * 100 : 0;
-        
+
         // Check disk usage
         $storagePath = storage_path();
         $totalSpace = disk_total_space($storagePath);
         $freeSpace = disk_free_space($storagePath);
         $diskUsagePercent = $totalSpace > 0 ? (($totalSpace - $freeSpace) / $totalSpace) * 100 : 0;
-        
+
         return [
             'active_sessions' => $activeSessions,
             'memory_usage_percent' => round($memoryPercent, 2),
@@ -724,26 +730,26 @@ class ChunkedUploadService
             'server_load' => $this->calculateServerLoad($memoryPercent, $activeSessions, $diskUsagePercent)
         ];
     }
-    
+
     /**
      * Get recommended chunk size based on current server load.
      */
     private function getRecommendedChunkSize(float $memoryPercent, int $activeSessions): int
     {
         $baseChunkSize = (int) config('filehosting.chunk_size', 10485760); // 10MB
-        
+
         // Reduce chunk size based on memory usage and active sessions
         if ($memoryPercent > 75 || $activeSessions > 10) {
             return max(2097152, $baseChunkSize / 2); // Min 2MB
         }
-        
+
         if ($memoryPercent > 60 || $activeSessions > 5) {
             return max(2097152, $baseChunkSize * 0.75); // Min 2MB
         }
-        
+
         return $baseChunkSize;
     }
-    
+
     /**
      * Calculate overall server load score (0-100).
      */
@@ -752,7 +758,7 @@ class ChunkedUploadService
         $memoryScore = min(100, $memoryPercent * 1.2); // Memory is critical
         $sessionScore = min(100, $activeSessions * 5); // Each session adds 5 points
         $diskScore = min(100, $diskPercent * 0.8); // Disk is less critical
-        
+
         return (int) min(100, ($memoryScore + $sessionScore + $diskScore) / 3);
     }
 
@@ -763,7 +769,7 @@ class ChunkedUploadService
     {
         $timeoutHours = (int) config('filehosting.chunked_upload_session_timeout_hours', 48);
         $newExpiration = Carbon::now()->addHours($timeoutHours);
-        
+
         // Only extend if the new expiration is later than current
         if ($newExpiration->isAfter($session->expires_at)) {
             $session->update(['expires_at' => $newExpiration]);
@@ -777,38 +783,38 @@ class ChunkedUploadService
     {
         // Get base chunk size from config (default 2MB for shared hosting optimization)
         $baseChunkSize = (int) config('filehosting.chunk_size', 2097152); // 2MB
-        
+
         // Adjust based on current server load
         $memoryUsage = memory_get_usage(true);
         $memoryLimit = self::parseMemoryLimit(ini_get('memory_limit'));
         $memoryUsagePercent = $memoryLimit > 0 ? ($memoryUsage / $memoryLimit) * 100 : 0;
-        
+
         // Reduce chunk size if memory usage is high
         if ($memoryUsagePercent > 70) {
             $baseChunkSize = min($baseChunkSize, 2097152); // Max 2MB if memory is high
         }
-        
+
         // Adjust based on file size for optimal performance
         if ($fileSize > 5368709120) { // > 5GB
             return min($baseChunkSize * 2, 20971520); // Max 20MB chunks
         }
-        
+
         if ($fileSize > 1073741824) { // > 1GB
             return min($baseChunkSize * 1.5, 15728640); // Max 15MB chunks
         }
-        
+
         if ($fileSize > 104857600) { // > 100MB
             return $baseChunkSize; // Use configured chunk size
         }
-        
+
         // For smaller files, use smaller chunks to reduce memory usage
         if ($fileSize < 52428800) { // < 50MB
             return min($baseChunkSize / 2, 2097152); // Min 2MB chunks
         }
-        
+
         return $baseChunkSize;
     }
-    
+
     /**
      * Parse memory limit string to bytes.
      */
@@ -816,7 +822,7 @@ class ChunkedUploadService
     {
         $limit = trim($limit);
         if ($limit === '-1') return 0; // No limit
-        
+
         $last = strtolower($limit[strlen($limit) - 1]);
         $value = (int) $limit;
 
